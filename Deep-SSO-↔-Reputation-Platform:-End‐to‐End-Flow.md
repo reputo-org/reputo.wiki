@@ -168,3 +168,87 @@ These sub-IDs are **unlinkable** - even Reputation Platform teams cannot tell th
 ✅ **Encrypted Storage** - Deep SSO cannot read score values  
 ✅ **Verifiable Integrity** - Signatures prove authenticity  
 ✅ **Defense in Depth** - Even internal teams cannot correlate data
+
+## Flow Diagram
+```mermaid
+sequenceDiagram
+    participant Admin
+    participant RepPlatform as Reputation Platform
+    participant VotingAlgo as Voting Algorithm
+    participant PortalAlgo as Portal Algorithm
+    participant TokenAlgo as Token Algorithm
+    participant DeepSSO as Deep SSO
+    participant AggAlgo as Aggregation Algorithm
+    participant Portal
+    participant User
+
+    Note over Admin,User: ACT 1: Setup & Configuration
+    Admin->>RepPlatform: Configure parent algorithm with 3 child algos
+    Admin->>RepPlatform: Start reputation run
+    RepPlatform-->>Admin: Run ID created
+
+    Note over Admin,User: ACT 2: Child Algorithms Execute (Parallel)
+    
+    rect rgb(230, 240, 255)
+        Note over VotingAlgo,DeepSSO: Voting Engagement Flow
+        VotingAlgo->>DeepSSO: Request identity mappings<br/>(consenting users only)
+        DeepSSO->>DeepSSO: Check consent status
+        DeepSSO->>DeepSSO: Generate random sub-IDs<br/>(collection-user-12345 → sub-a7f3c9d2)
+        DeepSSO-->>VotingAlgo: Return ~1000 mappings
+        VotingAlgo->>VotingAlgo: Fetch external data using raw IDs
+        VotingAlgo->>VotingAlgo: Calculate scores using sub-IDs<br/>(sub-a7f3c9d2 → 12.0)
+        VotingAlgo->>VotingAlgo: Encrypt scores with RepPlatform key<br/>(12.0 → "8f3a9c2e...")
+        VotingAlgo->>DeepSSO: Submit encrypted scores + signature
+        DeepSSO->>DeepSSO: Verify signature
+        DeepSSO->>DeepSSO: Store encrypted scores<br/>(cannot decrypt)
+    end
+
+    rect rgb(240, 255, 240)
+        Note over PortalAlgo,DeepSSO: Portal Engagement Flow
+        PortalAlgo->>DeepSSO: Request identity mappings
+        DeepSSO->>DeepSSO: Generate different sub-IDs<br/>(user@gmail.com → sub-x8k2d9f1)
+        DeepSSO-->>PortalAlgo: Return mappings
+        PortalAlgo->>PortalAlgo: Calculate & encrypt scores<br/>(sub-x8k2d9f1 → 3.5)
+        PortalAlgo->>DeepSSO: Submit encrypted scores
+        DeepSSO->>DeepSSO: Store encrypted scores
+    end
+
+    rect rgb(255, 240, 240)
+        Note over TokenAlgo,DeepSSO: Token Engagement Flow
+        TokenAlgo->>DeepSSO: Request identity mappings
+        DeepSSO->>DeepSSO: Generate different sub-IDs<br/>(0x1234 → sub-m5n7p3q9)
+        DeepSSO-->>TokenAlgo: Return mappings
+        TokenAlgo->>TokenAlgo: Calculate & encrypt scores<br/>(sub-m5n7p3q9 → 5.2)
+        TokenAlgo->>DeepSSO: Submit encrypted scores
+        DeepSSO->>DeepSSO: Store encrypted scores
+    end
+
+    Note over Admin,User: ACT 3: Aggregation
+    
+    AggAlgo->>DeepSSO: Request all scores for consenting users
+    DeepSSO->>DeepSSO: Map same user's sub-IDs internally:<br/>john@example.com →<br/>  sub-a7f3c9d2 (voting)<br/>  sub-x8k2d9f1 (portal)<br/>  sub-m5n7p3q9 (token)
+    DeepSSO->>DeepSSO: Generate aggregation sub-ID<br/>(sub-agg-z9w4k7m2)
+    DeepSSO-->>AggAlgo: Return grouped encrypted scores<br/>{sub-agg-z9w4k7m2: {<br/>  algo-run-a1b2c3: "encrypted_blob_1",<br/>  algo-run-d4e5f6: "encrypted_blob_2",<br/>  algo-run-g7h8i9: "encrypted_blob_3"}}
+    AggAlgo->>AggAlgo: Decrypt scores<br/>(12.0, 3.5, 5.2)
+    AggAlgo->>AggAlgo: Calculate weighted final score<br/>(8.34)
+    AggAlgo->>AggAlgo: Encrypt final score
+    AggAlgo->>DeepSSO: Submit encrypted final scores
+
+    Note over Admin,User: ACT 4: Final Score Storage
+    
+    DeepSSO->>DeepSSO: Map aggregation sub-ID to real user<br/>(sub-z9w4k7m2 → john@example.com)
+    DeepSSO->>DeepSSO: Store encrypted final score<br/>(still cannot decrypt)
+
+    Note over Admin,User: ACT 5: Score Retrieval
+    
+    User->>Portal: Request my reputation score
+    Portal->>DeepSSO: Get score for john@example.com
+    DeepSSO-->>Portal: Return encrypted_blob
+    Portal->>RepPlatform: Decrypt score for john@example.com
+    RepPlatform->>RepPlatform: Validate user ownership
+    RepPlatform->>RepPlatform: Decrypt score (8.34)
+    RepPlatform-->>Portal: Return decrypted score
+    Portal-->>User: Your reputation: 8.34
+
+    Note over Admin,User: Privacy Model: Same user has 4 unlinkable sub-IDs<br/>Deep SSO knows identities but not scores<br/>RepPlatform knows scores but not identities
+```
