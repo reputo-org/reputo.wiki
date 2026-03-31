@@ -21,16 +21,18 @@
    - [2. Submit Results to a Sub-ID Set](#2-submit-results-to-a-sub-id-set)
      - [Option A — Single Payload *(Basic)*](#option-a--single-payload-basic)
      - [Option B — Chunked Submission *(Scale)*](#option-b--chunked-submission-scale)
-5. [Open Design Decisions](#open-design-decisions)
+5. [External System IDs](#external-system-ids)
+6. [User Consent](#user-consent)
+7. [Open Design Decisions](#open-design-decisions)
    - [Decision 1 — Sub-ID Set Naming](#decision-1--sub-id-set-naming)
    - [Decision 2 — Sub-ID Naming](#decision-2--sub-id-naming)
    - [Decision 3 — Sub-ID Set Creation Strategy](#decision-3--sub-id-set-creation-strategy)
    - [Decision 4 — Result Submission Strategy](#decision-4--result-submission-strategy)
    - [Decision 5 — OAuth 2.0 Scopes](#decision-5--oauth-20-scopes)
-6. [Scale & Payload Analysis](#scale--payload-analysis)
+8. [Scale & Payload Analysis](#scale--payload-analysis)
    - [Sub-ID Set Payload (Deep-ID → Client)](#sub-id-set-payload-deep-id--client)
    - [Result Submission Payload (Client → Deep-ID)](#result-submission-payload-client--deep-id)
-7. [Outstanding Questions](#outstanding-questions)
+9. [Outstanding Questions](#outstanding-questions)
 
 ---
 
@@ -162,6 +164,8 @@ A machine client creates a Sub-ID Set by declaring the attributes it needs. Deep
 | `email` | User's primary email address. |
 | `github` | User's linked GitHub username. |
 | `userWallets` | All wallet associations (address, type, label, timestamps). |
+| `deepVotingPortalId` | User's ID in the Deep Voting Portal. **⚠️ Attribute name TBD — see [External System IDs](#external-system-ids).** |
+| `deepProposalPortalId` | User's ID in the Deep Proposal Portal. **⚠️ Attribute name TBD — see [External System IDs](#external-system-ids).** |
 
 > ℹ️ This list should expand to cover the full Deep-ID user schema. A complete schema reference should be linked here once available.
 
@@ -502,6 +506,129 @@ Signals to Deep-ID that all chunks have been submitted. Deep-ID can then validat
 
 ---
 
+---
+
+## External System IDs
+
+The Deep Voting Portal and the Deep Proposal Portal each maintain their own internal user IDs. For Reputo (or any machine client) to reference a user's activity in these systems, Deep-ID must store and expose these IDs as requestable attributes on each user profile.
+
+This introduces two sets of open questions: one for Deep-ID (is this data already linked, and what will the attributes be called?), and one for Reputo (which of these IDs does it actually need, and under what consent conditions can it request them?).
+
+### Current Understanding
+
+| System | Has Own User ID | Linked in Deep-ID | Attribute Name |
+|--------|----------------|-------------------|----------------|
+| Deep Voting Portal | ✅ | ⚠️ Unknown | ⚠️ TBD |
+| Deep Proposal Portal | ✅ | ⚠️ Unknown | ⚠️ TBD |
+
+### Attribute Naming Options
+
+External system IDs could be exposed in two ways:
+
+**Option A — Flat attributes (one per system):**
+
+```json
+{
+  "sub_1": {
+    "email": "user@example.com",
+    "deepVotingPortalId": "dvp_9821",
+    "deepProposalPortalId": "dpp_4471"
+  }
+}
+```
+
+Simple. Each system gets its own named attribute. Adding a new external system means adding a new attribute name.
+
+**Option B — Structured `externalIds` object:**
+
+```json
+{
+  "sub_1": {
+    "email": "user@example.com",
+    "externalIds": {
+      "deepVotingPortal": "dvp_9821",
+      "deepProposalPortal": "dpp_4471"
+    }
+  }
+}
+```
+
+More extensible. New systems slot in without changing the top-level attribute schema. Machine clients request `externalIds` as a single attribute and receive all linked systems.
+
+**Recommendation:** Option B. As the number of integrated systems grows, a flat attribute per system becomes unwieldy. A structured `externalIds` object is more extensible and keeps the attribute list clean.
+
+> ⚠️ The final attribute naming must be agreed with the Deep-ID team. See [Outstanding Questions](#outstanding-questions).
+
+---
+
+## User Consent
+
+Deep-ID is responsible for managing user consent to the sharing of their attributes with external machine clients. This has direct implications for what Reputo receives in a Sub-ID Set and how it must handle the response.
+
+### What Consent Affects
+
+Consent may operate at two levels:
+
+- **User level** — a user has not consented to share any data with a given machine client. Their Sub-ID is excluded from the set entirely.
+- **Attribute level** — a user has consented to share some attributes but not others (e.g. consented to `email` but not `userWallets`). Their Sub-ID is included but some fields are absent.
+
+Both can occur simultaneously. Reputo must be designed to handle a Sub-ID Set that is both smaller than the total user base and sparsely populated.
+
+### Consent Models
+
+**Option A — Deep-ID filters silently:**
+
+Deep-ID applies consent rules at generation time and only includes Sub-IDs and attributes the user has consented to share. Reputo receives no indication of how many users or attributes were excluded.
+
+| Pros | Cons |
+|------|------|
+| Simple for Reputo — no consent logic needed | Reputo cannot distinguish "user has no wallets" from "user has wallets but didn't consent to share them" |
+| Consent is fully encapsulated in Deep-ID | No auditability on the Reputo side |
+
+**Option B — Deep-ID filters and reports:**
+
+Same as Option A, but the Sub-ID Set response includes a summary of exclusions — how many users were excluded at the user level, and how many attributes were redacted at the attribute level.
+
+| Pros | Cons |
+|------|------|
+| Reputo knows the set is incomplete and by how much | Requires Deep-ID to track and surface consent metrics |
+| Better auditability | |
+
+**Option C — Reputo declares a consent context:**
+
+Reputo passes a consent identifier or policy reference in the Sub-ID Set request. Deep-ID uses this to filter users and attributes accordingly. This makes the consent basis explicit and auditable per request.
+
+```json
+{
+  "metadata": {
+    "requested_by": "reputo",
+    "purpose": "reputation-scoring-run-v1"
+  },
+  "consent_policy": "reputo-v1",
+  "attributes": ["email", "github", "userWallets"]
+}
+```
+
+| Pros | Cons |
+|------|------|
+| Fully auditable — the consent basis is recorded per Sub-ID Set | Requires Deep-ID to maintain a consent policy registry |
+| Reputo can be explicit about what it is consented to request | Adds a required field to the request contract |
+| Aligns with regulatory best practice (GDPR, etc.) | |
+
+**Recommendation:** Option C. Declaring a consent context per request is the most auditable and future-proof approach, and is likely necessary for regulatory compliance. Option B is a reasonable interim step if Option C is too complex to implement immediately.
+
+### Implications for Reputo
+
+Regardless of which consent model Deep-ID adopts, Reputo must:
+
+- **Handle absent attributes gracefully** — a `null` or missing field may mean the user hasn't linked that account, or it may mean they haven't consented to share it. Reputo must not treat these as equivalent in its scoring logic unless Deep-ID provides a way to distinguish them.
+- **Not assume a complete set** — the number of Sub-IDs in a set may be less than the total user base. Reputo should not interpret a smaller-than-expected set as an error.
+- **Record the consent basis** — if Reputo stores or acts on results, it should log which consent policy or context was active at the time of the run.
+
+> ⚠️ The consent model is a design decision for Deep-ID. See [Outstanding Questions](#outstanding-questions).
+
+---
+
 ## Open Design Decisions
 
 The following decisions must be resolved by the Deep-ID team, in consultation with ROJO and BEHZAD. Implementation options for endpoints 1 and 2 are detailed in full in the [API Endpoints](#api-endpoints) section above.
@@ -642,8 +769,12 @@ The following items remain open and should be resolved before implementation beg
 | 6 | Will Deep-ID implement Option A (inline) or Option B (async + paginated) for Sub-ID Set creation? | Deep-ID team | 🔴 High |
 | 7 | Will Deep-ID implement Option A (single payload) or Option B (chunked) for result submission? | Deep-ID team | 🔴 High |
 | 8 | Sub-IDs are not stable across runs — a new Sub-ID Set generates new Sub-IDs for the same users. Given this, what is the validity period of a Sub-ID Set and its member Sub-IDs? Who defines it — Deep-ID centrally, or the requesting machine client per request? And what happens upon expiry — are the Sub-IDs and their associated results purged, archived, or simply made unreachable? | Deep-ID team | 🔴 High |
-| 9 | What is the full list of supported attributes in the Deep-ID schema? | Deep-ID team | 🟡 Medium |
-| 10 | What are the token expiry settings and refresh strategy for the M2M client credentials flow? | Deep-ID team | 🟡 Medium |
-| 11 | Should result values follow a defined schema, or remain opaque to Deep-ID? | ROJO, BEHZAD | 🟡 Medium |
-| 12 | What is the maximum recommended page/chunk size Deep-ID will support? | Deep-ID team | 🟡 Medium |
-| 13 | What error codes and retry strategy should machine clients implement for failed submissions? | Deep-ID team | 🟢 Low |
+| 9 | Are the Deep Voting Portal and Deep Proposal Portal user IDs currently linked to users in Deep-ID? If not, is that integration planned, and what is the timeline? | Deep-ID team | 🔴 High |
+| 10 | What will the attribute names be for external system IDs (Deep Voting Portal, Deep Proposal Portal)? Should they be flat attributes or nested under a structured `externalIds` object? | Deep-ID team | 🔴 High |
+| 11 | Which consent model will Deep-ID implement — silent filtering (Option A), filtering with reporting (Option B), or explicit consent context per request (Option C)? | Deep-ID team | 🔴 High |
+| 12 | At what level does consent operate — per user (excluded from the set entirely), per attribute (field absent from the response), or both? How should Reputo distinguish a missing attribute due to consent from one that is simply not linked? | Deep-ID team | 🔴 High |
+| 13 | What is the full list of supported attributes in the Deep-ID schema? | Deep-ID team | 🟡 Medium |
+| 14 | What are the token expiry settings and refresh strategy for the M2M client credentials flow? | Deep-ID team | 🟡 Medium |
+| 15 | Should result values follow a defined schema, or remain opaque to Deep-ID? | ROJO, BEHZAD | 🟡 Medium |
+| 16 | What is the maximum recommended page/chunk size Deep-ID will support? | Deep-ID team | 🟡 Medium |
+| 17 | What error codes and retry strategy should machine clients implement for failed submissions? | Deep-ID team | 🟢 Low |
